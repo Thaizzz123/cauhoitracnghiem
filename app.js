@@ -15,6 +15,23 @@
   let currentBank = [];         // câu hỏi hợp lệ vừa parse được, chờ cấu hình để bắt đầu
   let selectedCount = null;     // số câu được chọn ở màn hình cấu hình (null = tất cả)
   let selectedMode = 'shuffle'; // 'shuffle' | 'order'
+  let isSplitMode = false;      // đang chọn chip "Chia lần làm" ở màn hình cấu hình hay không
+  let splitSelection = { valid: false, counts: [] }; // cấu hình chia lần làm đang chọn
+
+  // Kế hoạch chia đề đang chạy (null nếu làm 1 lượt bình thường):
+  // { batches: Array<Array>, currentIndex: number, plannedTotal: number, bankTotal: number, mode: string }
+  // Được giữ nguyên qua các lượt "Làm lại các câu đã sai" để xong vẫn bấm "Làm tiếp đề ..." được.
+  let splitPlan = null;
+  let isRetryWrongSession = false;
+  let lastParseErrorCount = 0;
+  let isAwaitingFeedback = false;
+  let sessionToken = 0;
+
+  function cancelPendingFeedback() {
+    window.QuizUI.clearAnswerFeedbackTimer();
+    isAwaitingFeedback = false;
+    sessionToken++;
+  }
 
   // Chỉ số (0-based) của câu ĐANG ĐƯỢC XEM trên màn hình, có thể khác với
   // câu đang làm thật (engine.getCurrentIndex()) khi người dùng bấm "<-" hoặc
@@ -32,6 +49,9 @@
   function showScreen(screenId) {
     document.querySelectorAll('.screen').forEach(el => el.classList.remove('active'));
     document.getElementById(screenId).classList.add('active');
+    if (typeof window.scrollTo === 'function') {
+      window.scrollTo(0, 0);
+    }
   }
 
   /**
@@ -41,6 +61,36 @@
    *  - Nếu index là 1 câu ĐÃ QUA (< câu live) -> render ở chế độ CHỈ XEM
    *    (coi lại), tô xanh đáp án đúng / đỏ đáp án đã chọn sai, không cho bấm.
    */
+  function getCurrentBatchLabel() {
+    if (!splitPlan) return '';
+    const partNo = splitPlan.currentIndex + 1;
+    const totalParts = splitPlan.batches.length;
+    return isRetryWrongSession
+      ? `Đề ${partNo}/${totalParts} (câu sai)`
+      : `Đề ${partNo}/${totalParts}`;
+  }
+
+  function getSplitResultContext() {
+    if (!splitPlan) return null;
+    const totalParts = splitPlan.batches.length;
+    const nextIdx = splitPlan.currentIndex + 1;
+    const hasNext = nextIdx < totalParts;
+    let remainingPlannedCount = 0;
+    for (let i = nextIdx; i < totalParts; i++) {
+      remainingPlannedCount += splitPlan.batches[i].length;
+    }
+    return {
+      partNumber: splitPlan.currentIndex + 1,
+      totalParts,
+      isRetryWrong: isRetryWrongSession,
+      nextPartNumber: hasNext ? nextIdx + 1 : null,
+      nextPartCount: hasNext ? splitPlan.batches[nextIdx].length : 0,
+      remainingPlannedCount,
+      plannedTotal: splitPlan.plannedTotal,
+      bankTotal: splitPlan.bankTotal
+    };
+  }
+
   function showQuestionAtIndex(index) {
     const total = engine.getSessionLength();
     if (total === 0) return;
@@ -57,11 +107,17 @@
       current: viewedIndex + 1,
       total,
       correctSoFar: progress.correctSoFar,
-      liveCurrent: liveIndex + 1
+      liveCurrent: liveIndex + 1,
+      batchLabel: getCurrentBatchLabel()
     };
 
     if (viewedIndex === liveIndex) {
       window.QuizUI.renderQuestion(question, displayProgress, handleSelectOption);
+      // Nếu đang trong 800ms chờ hiệu ứng đúng/sai của câu vừa bấm rồi người dùng
+      // xem lại câu cũ và quay về live sớm, giữ khóa nút đáp án để tránh nộp đúp.
+      if (isAwaitingFeedback) {
+        window.QuizUI.setOptionsDisabled(true);
+      }
     } else {
       window.QuizUI.renderQuestionReview(question, displayProgress);
     }
@@ -78,19 +134,30 @@
   }
 
   function handleSelectOption(selectedIdx, selectedBtn) {
-    // Chỉ cho phép trả lời khi đang thực sự ở câu live (nút đáp án ở chế độ
-    // coi lại đã bị disable từ UI nên trường hợp này không xảy ra, nhưng vẫn
-    // chặn lại cho chắc).
-    if (viewedIndex !== engine.getCurrentIndex()) return;
+    // Chỉ cho phép trả lời khi đang thực sự ở câu live và KHÔNG trong thời gian
+    // chờ hiệu ứng đúng/sai của lần bấm trước.
+    if (isAwaitingFeedback || viewedIndex !== engine.getCurrentIndex()) return;
 
+    const activeToken = sessionToken;
+    const answeredIndex = engine.getCurrentIndex();
     const result = engine.submitAnswer(selectedIdx);
+    if (!result) return;
+
+    isAwaitingFeedback = true;
 
     window.QuizUI.showAnswerFeedback(result.correct, selectedBtn, () => {
+      if (activeToken !== sessionToken) return;
+      isAwaitingFeedback = false;
+
       if (result.correct) {
         if (result.sessionFinished) {
           finishSession();
-        } else {
+        } else if (viewedIndex === answeredIndex || viewedIndex === engine.getCurrentIndex()) {
           showQuestionAtIndex(engine.getCurrentIndex());
+        } else {
+          // Người dùng đang chủ động xem lại 1 câu cũ trong lúc chờ 800ms:
+          // không kéo giật họ ra khỏi câu đang xem, chỉ cập nhật thanh tiến trình & nút điều hướng.
+          showQuestionAtIndex(viewedIndex);
         }
       } else {
         // Sai: xáo lại vị trí A/B/C/D của CHÍNH câu này rồi cho chọn lại,
@@ -107,8 +174,9 @@
   }
 
   function finishSession() {
+    cancelPendingFeedback();
     lastFinalResult = engine.getFinalResult();
-    window.QuizUI.renderResult(lastFinalResult);
+    window.QuizUI.renderResult(lastFinalResult, getSplitResultContext());
     window.QuizUI.closeQuestionListModal();
     showScreen('screen-result');
   }
@@ -157,6 +225,30 @@
     }
     const { questions, errors } = parsedResult;
 
+    const hasAnyNonEmptySource = sources.some(s => (s.text || '').trim().length > 0);
+    if (!hasAnyNonEmptySource) {
+      const hasFileErrors = uploadedFiles.some(f => f.status === 'error');
+      window.QuizUI.renderErrors([{
+        number: null,
+        source: '',
+        snippet: '',
+        reason: hasFileErrors
+          ? 'Tất cả file tải lên đều bị lỗi đọc. Hãy kiểm tra lại định dạng (.txt / .docx) hoặc dán đề trực tiếp.'
+          : 'Vui lòng dán nội dung đề hoặc tải file (.txt / .docx) lên trước khi tiếp tục.'
+      }]);
+      return;
+    }
+
+    if (questions.length === 0 && errors.length === 0) {
+      window.QuizUI.renderErrors([{
+        number: null,
+        source: '',
+        snippet: '',
+        reason: 'Không tìm thấy câu hỏi hợp lệ nào. Đảm bảo mỗi câu có nhãn "Câu ...", đủ 4 đáp án A/B/C/D và dấu "*" trước đáp án đúng.'
+      }]);
+      return;
+    }
+
     window.QuizUI.renderErrors(errors);
 
     if (questions.length === 0) {
@@ -165,14 +257,38 @@
     }
 
     currentBank = questions;
+    lastParseErrorCount = errors.length;
     engine.setBank(questions);
+    openConfigScreen(true);
+  }
+
+  function openConfigScreen(resetMode) {
+    cancelPendingFeedback();
+    splitPlan = null;
+    isRetryWrongSession = false;
+    isSplitMode = false;
+    splitSelection = { valid: false, counts: [] };
 
     window.QuizUI.renderConfigTotal(currentBank.length);
-    window.QuizUI.renderCountChips(currentBank.length, count => {
-      selectedCount = count;
-    });
-    selectedMode = 'shuffle';
-    resetModeChipToShuffle();
+    window.QuizUI.renderConfigWarning(lastParseErrorCount);
+    window.QuizUI.renderCountChips(
+      currentBank.length,
+      count => {
+        isSplitMode = false;
+        selectedCount = count;
+        window.QuizUI.setBeginButtonEnabled(true);
+      },
+      splitState => {
+        isSplitMode = true;
+        splitSelection = splitState;
+        window.QuizUI.setBeginButtonEnabled(Boolean(splitState && splitState.valid));
+      }
+    );
+
+    if (resetMode) {
+      selectedMode = 'shuffle';
+      resetModeChipToShuffle();
+    }
 
     showScreen('screen-config');
   }
@@ -191,7 +307,43 @@
     if (shuffleChip) shuffleChip.classList.add('active');
   }
 
+  function startSplitBatch(batchIndex) {
+    if (!splitPlan || batchIndex < 0 || batchIndex >= splitPlan.batches.length) return;
+    cancelPendingFeedback();
+    splitPlan.currentIndex = batchIndex;
+    isRetryWrongSession = false;
+    // Thứ tự câu trong từng đề nhỏ đã được quyết định sẵn ở buildSplitBatches
+    // (đảo Fisher–Yates toàn đề khi 'shuffle' hoặc giữ nguyên khi 'order').
+    // Truyền mode: 'order' để giữ nguyên lát cắt đó; đáp án A/B/C/D vẫn luôn được đảo.
+    engine.startSession(splitPlan.batches[batchIndex], { mode: 'order', count: null });
+    viewedIndex = 0;
+    showScreen('screen-quiz');
+    renderCurrentQuestion();
+  }
+
   function beginQuizFromConfig() {
+    if (isSplitMode) {
+      if (!splitSelection || !splitSelection.valid) return;
+      const batches = window.QuizEngine.buildSplitBatches(
+        currentBank,
+        splitSelection.counts,
+        selectedMode
+      );
+      const plannedTotal = splitSelection.counts.reduce((acc, n) => acc + n, 0);
+      splitPlan = {
+        batches,
+        currentIndex: 0,
+        plannedTotal,
+        bankTotal: currentBank.length,
+        mode: selectedMode
+      };
+      startSplitBatch(0);
+      return;
+    }
+
+    cancelPendingFeedback();
+    splitPlan = null;
+    isRetryWrongSession = false;
     engine.startSession(currentBank, { mode: selectedMode, count: selectedCount });
     viewedIndex = 0;
     showScreen('screen-quiz');
@@ -344,6 +496,10 @@
 
   document.getElementById('btn-retry-wrong').addEventListener('click', () => {
     if (!lastFinalResult || lastFinalResult.wrongOriginalQuestions.length === 0) return;
+    cancelPendingFeedback();
+    // Giữ nguyên splitPlan (nếu đang chia lần làm) để sau khi ôn xong các câu
+    // sai của đề hiện tại, người dùng vẫn bấm "Làm tiếp đề ..." được.
+    isRetryWrongSession = true;
     // Luôn xáo cả thứ tự câu lẫn đáp án cho lượt luyện lại câu sai.
     engine.startSession(lastFinalResult.wrongOriginalQuestions, { mode: 'shuffle', count: null });
     viewedIndex = 0;
@@ -351,15 +507,22 @@
     renderCurrentQuestion();
   });
 
+  document.getElementById('btn-next-batch').addEventListener('click', () => {
+    if (!splitPlan) return;
+    const nextIdx = splitPlan.currentIndex + 1;
+    if (nextIdx >= splitPlan.batches.length) return;
+    startSplitBatch(nextIdx);
+  });
+
   document.getElementById('btn-retry-all').addEventListener('click', () => {
-    window.QuizUI.renderConfigTotal(currentBank.length);
-    window.QuizUI.renderCountChips(currentBank.length, count => {
-      selectedCount = count;
-    });
-    showScreen('screen-config');
+    openConfigScreen(false);
   });
 
   document.getElementById('btn-new-quiz').addEventListener('click', () => {
+    cancelPendingFeedback();
+    splitPlan = null;
+    isRetryWrongSession = false;
+    lastParseErrorCount = 0;
     document.getElementById('input-textarea').value = '';
     resetFileUploads();
     window.QuizUI.renderErrors([]);

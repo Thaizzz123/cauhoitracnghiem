@@ -2,8 +2,9 @@
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Ôn Tập Trắc Nghiệm</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1620'/%3E%3Cpath d='M18 33l10 10 18-22' fill='none' stroke='%2335ffa0' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <script>
   // Đặt sẵn data-theme lên <html> TRƯỚC khi CSS được áp dụng, để tránh
   // hiện tượng nháy sai giao diện lúc mới tải trang (vd đang chọn sáng mà
@@ -73,7 +74,7 @@
         <label for="input-file" class="file-upload-btn">
           <span>Chọn file...</span>
         </label>
-        <input type="file" id="input-file" accept=".txt,text/plain,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple hidden>
+        <input type="file" id="input-file" class="visually-hidden" accept=".txt,text/plain,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple>
         <div id="file-list" class="file-list"></div>
       </div>
 
@@ -91,12 +92,36 @@
     <div class="card config-card">
       <h2>Cấu hình bài luyện tập</h2>
       <p id="config-total-text" class="subtitle mono"></p>
+      <p id="config-warning-note" class="config-warning-note" hidden></p>
 
       <div class="field-label">Số câu hỏi</div>
       <div class="chip-row" id="count-row"></div>
       <div id="count-custom-wrap" class="count-custom-wrap" hidden>
-        <input type="number" id="count-custom-input" class="count-custom-input" min="1" step="1" placeholder="Nhập số câu muốn làm...">
+        <input type="number" inputmode="numeric" id="count-custom-input" class="count-custom-input" min="1" step="1" placeholder="Nhập số câu...">
         <span id="count-custom-hint" class="count-custom-hint"></span>
+      </div>
+
+      <div id="split-config-wrap" class="split-config-wrap" hidden>
+        <div class="split-header">
+          <div class="split-stepper-group">
+            <span class="split-label">Số lần làm</span>
+            <div class="split-stepper">
+              <button type="button" id="btn-split-dec" class="split-step-btn" title="Giảm số lần làm" aria-label="Giảm số lần làm">−</button>
+              <input type="number" inputmode="numeric" id="split-count-input" class="split-count-input" min="2" step="1" value="2" aria-label="Số lần làm">
+              <button type="button" id="btn-split-inc" class="split-step-btn" title="Tăng số lần làm" aria-label="Tăng số lần làm">+</button>
+            </div>
+          </div>
+          <button type="button" id="btn-split-even" class="split-even-btn">Chia đều</button>
+        </div>
+
+        <div id="split-parts-list" class="split-parts-list"></div>
+
+        <button type="button" id="btn-split-add" class="split-add-btn">+ Thêm lần làm</button>
+
+        <div class="split-footer">
+          <div id="split-summary" class="split-summary"></div>
+          <div id="split-note" class="split-note">Mỗi lần làm tự động loại trừ các câu đã bốc ở lần trước, không trùng lặp.</div>
+        </div>
       </div>
 
       <div class="field-label">Chế độ</div>
@@ -160,15 +185,18 @@
   <!-- ============ MÀN HÌNH 5: KẾT QUẢ ============ -->
   <section id="screen-result" class="screen">
     <div class="card result-card">
+      <div id="result-batch-badge" class="eyebrow result-batch-badge" hidden></div>
       <h2>Kết quả</h2>
       <div class="score-display">
         <span id="result-score" class="score-number">0</span>
         <span class="score-unit">điểm</span>
       </div>
       <p id="result-detail" class="subtitle">Đúng 0 / 0 câu</p>
+      <p id="result-batch-note" class="result-batch-note" hidden></p>
 
       <div class="button-row column">
         <button id="btn-retry-wrong" class="btn btn-primary" hidden>Làm lại các câu đã sai</button>
+        <button id="btn-next-batch" class="btn btn-primary" hidden>Làm tiếp đề 2</button>
         <button id="btn-retry-all" class="btn btn-secondary">Làm lại toàn bộ đề</button>
         <button id="btn-new-quiz" class="btn btn-secondary">Nhập đề khác</button>
       </div>
@@ -177,7 +205,7 @@
 
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.11.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.11.0/mammoth.browser.min.js" async></script>
 <script src="parser.js"></script>
 <script src="shuffle.js"></script>
 <script src="quiz-engine.js"></script>

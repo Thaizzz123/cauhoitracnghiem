@@ -290,7 +290,7 @@
   function parseQuizText(rawText) {
     const result = { questions: [], errors: [] };
 
-    if (!rawText || !rawText.trim()) {
+    if (!rawText) {
       result.errors.push({
         number: null,
         snippet: '',
@@ -298,6 +298,29 @@
       });
       return result;
     }
+
+    // Chuẩn hóa xuống dòng (\r\n / \r -> \n), bỏ BOM và ký tự trắng vô hình
+    // (thường lẫn vào khi copy từ Word/Zalo/Google Docs), đổi NBSP -> space,
+    // và chuẩn hóa Unicode NFC (tránh lỗi tiếng Việt NFD trên iOS/macOS khiến
+    // chữ "Câu" không khớp mẫu C[aâ]u).
+    let normalizedInput = String(rawText)
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\uFEFF\u200B\u200C\u200D]/g, '')
+      .replace(/\u00A0/g, ' ');
+    if (typeof normalizedInput.normalize === 'function') {
+      normalizedInput = normalizedInput.normalize('NFC');
+    }
+
+    if (!normalizedInput.trim()) {
+      result.errors.push({
+        number: null,
+        snippet: '',
+        reason: 'Nội dung dán vào đang trống.'
+      });
+      return result;
+    }
+
+    rawText = normalizedInput;
 
     // Tìm tất cả vị trí bắt đầu của mỗi câu hỏi dựa trên nhãn "Câu N" (hoặc "Câu").
     const markMatches = findQuestionMarks(rawText);
